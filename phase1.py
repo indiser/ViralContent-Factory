@@ -1,4 +1,4 @@
-from curl_cffi import requests
+import requests
 import json
 import random
 import os
@@ -10,8 +10,6 @@ from llm_router import chat_fast, chat_strong
 from datetime import datetime
 import ctypes
 import time
-import feedparser
-from bs4 import BeautifulSoup
 load_dotenv()
 
 def prevent_sleep():
@@ -28,8 +26,6 @@ database = []
 existing_ids = set()
 SUBREDDIT_PATH = os.path.join(script_dir,"subreddits.txt")
 
-with open("cookies.json", "r", encoding="utf-8") as filp:
-    raw_cookies = json.load(filp)
 
 if os.path.exists(file_path):
     with open(file_path, "r", encoding="UTF-8") as filp:
@@ -46,20 +42,8 @@ LIMIT = 100
 with open(SUBREDDIT_PATH, "r", encoding="utf-8") as filp:
     SUBREDDITS = [link.strip() for link in filp if link.strip()]
 
-HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    "Accept": "application/atom+xml",
-    "Accept-Language": "en-US,en;q=0.9",
-    "Sec-Ch-Ua": '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"',
-    "Sec-Ch-Ua-Mobile": "?0",
-    "Sec-Ch-Ua-Platform": '"Windows"',
-}
 
-COOKIES = {cookie['name'] : cookie['value'] for cookie in raw_cookies}
 
-session = requests.Session(impersonate="chrome120")
-session.cookies.update(COOKIES)
-session.headers.update(HEADERS)
 
 def sanitize_text(raw_text: str) -> str:
     text=html.unescape(raw_text)
@@ -231,34 +215,44 @@ def generate_viral_hook(title: str, story_text: str) -> str:
         print(f"LLM Hook Generation Failed: {e}. Defaulting to original title.")
         return title
 
-BLOCK_TAGS = ["p", "li", "h1", "h2", "h3", "h4", "h5", "h6"]
+ARCTIC = "https://arctic-shift.photon-reddit.com"
+RETRIES = 5
+RETRY_WAIT_S = 30
 
-def rss_to_posts(content: bytes) -> list:
-    feed = feedparser.parse(content)
-    posts = []
-    for e in feed.entries:
-        html_body = e.content[0].value if e.get("content") else ""
-        soup = BeautifulSoup(html_body, "html.parser")
-        md = soup.find("div", class_="md")  # post body. footer table (submitted by...) outside it
-        if md:
-            selftext = "\n\n".join(b.get_text() for b in md.find_all(BLOCK_TAGS))
-        else:
-            selftext = ""  # link/image post, no body
-        posts.append({
-            "id": e.id.replace("t3_", ""),
-            "title": e.title,
-            "selftext": selftext,
-            "url": e.link,  # permalink = same as json url for self posts
-        })
-    return posts
+def arctic_get(params: dict) -> list:
+    """GET posts page. Retry any failure, 5 x 30s."""
+    last_error = None
+    for attempt in range(RETRIES + 1):
+        try:
+            r = requests.get(f"{ARCTIC}/api/posts/search", params=params, timeout=15)
+            if r.status_code != 200:
+                raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
+            data = r.json().get("data")
+            if not isinstance(data, list):
+                raise RuntimeError("Invalid 'data' in response")
+            return data
+        except Exception as e:
+            last_error = e
+            if attempt < RETRIES:
+                print(f"Arctic attempt {attempt + 1}/{RETRIES + 1} failed: {e}")
+                print(f"Retry in {RETRY_WAIT_S}s...")
+                time.sleep(RETRY_WAIT_S)
+    raise RuntimeError(f"Arctic gave up after {RETRIES + 1} attempts: {last_error}")
+
+def fetch_new_posts(subreddit_name: str) -> list:
+    """Newest posts first. Loop in fetch_brainrot_story picks first unseen viable."""
+    data = arctic_get({"subreddit": subreddit_name, "limit": 100, "sort": "desc"})
+    return [{
+        "id": p["id"],
+        "title": p.get("title", ""),
+        "selftext": p.get("selftext") or "",
+        "url": f"https://www.reddit.com{p.get('permalink', '')}",
+    } for p in data]
 
 def fetch_brainrot_story(subreddit_name: str, existing_ids:set ) -> dict:
     try:
-        api_url = f"https://www.reddit.com/r/{subreddit_name}/top.rss?t=day&limit={LIMIT}"
-        time.sleep(5);
-        response = session.get(url= api_url)
-        response.raise_for_status()
-        posts = rss_to_posts(response.content)
+        time.sleep(5)
+        posts = fetch_new_posts(subreddit_name)
     except requests.exceptions.HTTPError as e:
         print(f"HTTP Error on {subreddit_name}: {e}")
         raise RuntimeError(f"HTTP Error: {e}")
