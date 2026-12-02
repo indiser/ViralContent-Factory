@@ -19,12 +19,12 @@
 
 ## 🆕 What's New
 
-> **Reddit blocked the `.json` API endpoint entirely.** Phase 1 has been fully rewritten to work around this.
+> **Reddit killed both the `.json` and `.rss` endpoints.** Phase 1 has been fully rewritten again to work around this.
 
-- **RSS-based scraping**: Phase 1 now hits `reddit.com/r/{sub}/top.rss` instead of the dead `.json` endpoint
-- **feedparser + BeautifulSoup**: RSS feed parsing via `feedparser`, post body extraction via `bs4` (parses the embedded HTML `<div class="md">` inside each RSS entry)
-- **Subreddit list externalized**: Subreddits are no longer hardcoded in `phase1.py` — they live in `subreddits.txt` (one per line), so you can add/remove without touching code
-- `cookies.json` + `curl_cffi` Chrome impersonation are still used — the RSS endpoint also requires a valid session to avoid 403s
+- **Arctic Shift API**: Phase 1 now sources posts from `arctic-shift.photon-reddit.com/api/posts/search` — a public Reddit archive API that bypasses Reddit's access restrictions entirely
+- **No cookies or browser impersonation needed**: `curl_cffi`, `cookies.json`, `feedparser`, and `beautifulsoup4` are no longer used in Phase 1. Plain `requests` is all that's needed
+- **Built-in retry logic**: Arctic Shift requests retry up to 5 times with a 30-second wait between attempts before giving up
+- **Subreddit list externalized**: Subreddits live in `subreddits.txt` (one per line) — no code changes needed to add or remove them
 
 ---
 
@@ -47,10 +47,9 @@
 
 ### 🔍 **Phase 1: Intelligent Content Acquisition**
 - **Multi-Source Scraping**: Waterfall system across 30+ high-engagement subreddits (AITA, TIFU, TrueOffMyChest, confessions, pettyrevenge, etc.) loaded from `subreddits.txt`
-- **RSS-Based Scraping**: Fetches `reddit.com/r/{sub}/top.rss` — replaces the now-blocked `.json` endpoint. Post bodies are extracted from the embedded HTML using `feedparser` + `BeautifulSoup`
-- **Browser Impersonation**: Uses `curl_cffi` with `impersonate="chrome120"` — required even for RSS to avoid 403s
-- **Cookie-Based Authentication**: Loads real browser cookies from `cookies.json` (exported via Cookie Editor extension) into a persistent session, making requests indistinguishable from a logged-in Chrome user
-- **Rate Limiting**: 5-second sleep between subreddit requests to avoid triggering Reddit's rate limiter
+- **Arctic Shift API**: Posts are fetched from `arctic-shift.photon-reddit.com` — a public Reddit archive that works without cookies, browser impersonation, or any Reddit session
+- **Retry Logic**: Failed requests retry up to 5 times with a 30-second backoff before raising an error
+- **Rate Limiting**: 5-second sleep between subreddit requests
 - **Smart Filtering**:
   - Language detection (English-only)
   - Optimal word count (120-380 words for 60-180 second videos)
@@ -163,7 +162,6 @@ AutoContent/
 ├── ⚙️ run_factory.bat       # Windows Task Scheduler entry point (3 videos per run)
 ├── 📦 requirements.txt      # Python dependencies
 ├── 🗄️ scripts.json          # Persistent story database with per-platform tracking
-├── 🍪 cookies.json          # Reddit browser cookies (exported via Cookie Editor)
 ├── 📋 subreddits.txt        # Subreddit list (one per line, loaded by phase1.py)
 ├── 📝 hidden_depedencies.txt # System dependency checklist
 ├── 📄 TrendingDescription.txt # Sample trending content reference
@@ -183,8 +181,7 @@ AutoContent/
 | **Voice Synthesis** | Edge-TTS | Neural text-to-speech (streaming) |
 | **Video Processing** | MoviePy 1.0.3 | Compositing & rendering |
 | **Image Processing** | ImageMagick | Text rendering backend for subtitles |
-| **Web Scraping** | curl_cffi | Reddit scraping with Chrome browser impersonation |
-| **Feed Parsing** | feedparser + BeautifulSoup | RSS feed parsing & HTML body extraction |
+| **Web Scraping** | requests + Arctic Shift API | Reddit post fetching via public archive API |
 | **NLP** | langdetect | Language filtering |
 | **Video Download** | yt-dlp | Background footage acquisition |
 | **Email** | smtplib | Gmail SMTP notifications |
@@ -218,7 +215,7 @@ pip install -r requirements.txt
 ```
 
 **Dependencies installed:**
-- curl_cffi
+- requests
 - python-dotenv
 - langdetect
 - edge-tts
@@ -228,8 +225,6 @@ pip install -r requirements.txt
 - openai
 - google-genai
 - huggingface_hub
-- feedparser
-- beautifulsoup4
 
 ### Step 3: Install System Dependencies
 
@@ -252,16 +247,11 @@ sudo apt install ffmpeg imagemagick
 curl -fsSL https://deno.land/install.sh | sh
 ```
 
-### Step 4: Export Reddit Cookies
+### Step 4: No Reddit Authentication Needed
 
-Reddit's public `.json` API now blocks anonymous and bot-like requests. The scraper bypasses this using real browser cookies loaded into a `curl_cffi` session that impersonates Chrome 120.
+Phase 1 now uses the [Arctic Shift API](https://arctic-shift.photon-reddit.com) — a public Reddit archive. No cookies, no browser extension, no session setup required. You can skip this step entirely.
 
-1. Install the **Cookie Editor** browser extension ([Chrome](https://chrome.google.com/webstore/detail/cookie-editor/hlkenndednhfkekhgcdicdfddnkalmdm) / [Firefox](https://addons.mozilla.org/en-US/firefox/addon/cookie-editor/))
-2. Log into [reddit.com](https://reddit.com) in your browser
-3. Open Cookie Editor and click **Export → Export as JSON**
-4. Save the file as `cookies.json` in the project root
-
-> **Note**: Cookies expire periodically. If scraping starts failing with 403 errors, re-export fresh cookies from your browser and replace `cookies.json`.
+> **Note**: `cookies.json` and `curl_cffi` are no longer used by Phase 1. If you have them from a previous setup, they can be safely ignored.
 
 ### Step 5: Configure Environment Variables
 
@@ -360,8 +350,8 @@ Returns absolute paths of all videos in `ready_to_upload/` for batch upload scri
 
 ```
 1. [03:00 AM] Task Scheduler triggers run_factory.bat
-2. [03:00:05] Phase 1 loads cookies.json → builds Chrome-impersonating session
-3. [03:00:10] Scrapes random subreddit from 30+ sources (5s delay between attempts)
+2. [03:00:05] Phase 1 picks a random subreddit from subreddits.txt
+3. [03:00:10] Fetches posts from Arctic Shift API (5s delay, retries on failure)
 4. [03:00:17] LLM Router tries OpenRouter → generates viral hook
 5. [03:00:20] Gender detected: Female → Voice: en-US-AriaNeural (random from 3 variants)
 6. [03:00:23] Hook ranking: AI vs Original → Winner selected
@@ -470,11 +460,8 @@ TEST_MODE = True  # Renders only first 10 seconds
 
 ## 🐛 Troubleshooting
 
-### Issue: "403 Forbidden / scraping fails"
-**Solution**: Your `cookies.json` has expired. Re-export fresh cookies from your browser using Cookie Editor and replace the file in the project root
-
-### Issue: "cookies.json not found"
-**Solution**: Export your Reddit cookies using the Cookie Editor browser extension and save as `cookies.json` in the project root. See Step 4 in Installation
+### Issue: "Arctic Shift request failed / HTTP error"
+**Solution**: The Arctic Shift API is a free public service and may occasionally be slow or down. Phase 1 retries automatically up to 5 times (30s apart). If it keeps failing, check [arctic-shift.photon-reddit.com](https://arctic-shift.photon-reddit.com) directly
 
 ### Issue: "ImageMagick not found"
 **Solution**: Update the path in `phase3.py` line 5 to match your installation
@@ -541,8 +528,7 @@ TEST_MODE = True  # Renders only first 10 seconds
 - [x] Gender-based voice selection
 - [x] Automated cleanup system
 - [x] Email notification system
-- [x] Browser impersonation via curl_cffi (Chrome 120)
-- [x] Cookie-based Reddit authentication
+- [x] Arctic Shift API integration (no cookies or browser impersonation needed)
 - [x] Per-platform upload tracking in database
 - [ ] YouTube upload automation (OAuth setup required)
 - [ ] Instagram Reels upload automation (Graph API setup required)
@@ -592,8 +578,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 - **Groq, Cerebras, Gemini, HuggingFace, OpenRouter** - LLM infrastructure
 - **MoviePy** - Video processing framework
 - **yt-dlp** - Video download utility
-- **curl_cffi** - Browser impersonation for bot-resistant scraping
-- **Cookie Editor** - Browser extension for session cookie export
+- **Arctic Shift** - Public Reddit archive API used for post fetching
 
 ---
 
