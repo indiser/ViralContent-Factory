@@ -29,7 +29,8 @@ async def generate_audio_and_subs(text: str, output_audio_path: str, output_json
     print(f"COMMENCING AUDIO GENERATION (Voice Profile: {gender})...")
     
     voice_model = random.choice(WOMAN_VOICE_LIST) if gender == "F" else "en-US-ChristopherNeural"
-    communicate = edge_tts.Communicate(text, voice_model)
+    # communicate = edge_tts.Communicate(text, voice_model)
+    communicate = edge_tts.Communicate(text, voice_model, boundary="WordBoundary")
     
     word_boundaries = []
     sentence_fallback = []
